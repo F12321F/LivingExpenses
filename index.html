@@ -76,6 +76,12 @@
         <input type="date" id="rangeTo" aria-label="結束日期">
       </div>
 
+      <label class="switch-row">
+        <input type="checkbox" id="excludeInvest">
+        <span class="switch" aria-hidden="true"></span>
+        <span>不含股票／股息（只看生活收支）</span>
+      </label>
+
       <h2 class="section-title">綜合收支</h2>
       <div class="summary big" id="statsSummary"></div>
       <div class="card">
@@ -84,6 +90,11 @@
           <div class="legend"><span class="dot income"></span>收入<span class="dot expense"></span>支出</div>
         </div>
         <div id="trendChart" class="chart"></div>
+      </div>
+
+      <div id="investBox" class="hidden">
+        <h2 class="section-title">投資（股票／股息）</h2>
+        <div class="summary invest" id="investSummary"></div>
       </div>
 
       <h2 class="section-title">分類統計</h2>
@@ -101,6 +112,13 @@
 
     <!-- 設定 -->
     <section id="view-settings" class="view">
+      <h2 class="section-title">每月固定收支</h2>
+      <div class="card" id="recurList"></div>
+      <div class="card stack">
+        <button class="btn" id="recurDetect">🔍 從紀錄找出固定項目</button>
+        <p class="hint left">每個月會自動加入這些紀錄（期數會自動 +1）。也可以在記帳明細點一筆紀錄 →「設為每月固定」。</p>
+      </div>
+
       <h2 class="section-title">分類管理</h2>
       <div class="seg small" id="manageType">
         <button data-type="expense" class="on">支出分類</button>
@@ -145,6 +163,7 @@
         <button type="button" data-type="expense" class="on">支出</button>
         <button type="button" data-type="income">收入</button>
       </div>
+      <div class="quick" id="txQuick"></div>
       <label class="amount-field">
         <span>NT$</span>
         <input id="txAmount" type="number" inputmode="decimal" step="0.01" min="0.01" placeholder="0" required>
@@ -164,6 +183,10 @@
         <input id="txDate" type="date" required aria-label="日期">
         <textarea id="txNote" rows="2" maxlength="300" placeholder="備註（選填）" aria-label="備註"></textarea>
       </div>
+      <div class="more-actions hidden" id="txMore">
+        <button type="button" class="link-btn" id="txCopy">📋 複製這筆</button>
+        <button type="button" class="link-btn" id="txRecur">🔁 設為每月固定</button>
+      </div>
       <div class="actions">
         <button type="button" class="btn danger hidden" id="txDelete">刪除</button>
         <span class="spacer"></span>
@@ -171,6 +194,19 @@
         <button type="submit" class="btn primary">儲存</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="recurDialog">
+    <div class="dlg-body">
+      <h3 class="dlg-title">找到的固定項目</h3>
+      <p class="hint left">勾選要每月自動加入的項目：</p>
+      <div id="recurCands"></div>
+      <div class="actions">
+        <span class="spacer"></span>
+        <button type="button" class="btn" id="recurCancel">取消</button>
+        <button type="button" class="btn primary" id="recurAdd">加入</button>
+      </div>
+    </div>
   </dialog>
 
   <div id="toast" class="toast" role="status"></div>

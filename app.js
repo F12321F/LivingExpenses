@@ -36,13 +36,19 @@ function loadState() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const s = JSON.parse(raw);
-      if (Array.isArray(s.transactions) && Array.isArray(s.categories)) return s;
+      if (Array.isArray(s.transactions) && Array.isArray(s.categories)) {
+        if (!Array.isArray(s.recurring)) s.recurring = [];
+        return s;
+      }
     }
   } catch (e) { /* 忽略，使用預設 */ }
-  return { transactions: [], categories: DEFAULT_CATEGORIES.map(c => ({ ...c })) };
+  return { transactions: [], categories: DEFAULT_CATEGORIES.map(c => ({ ...c })), recurring: [] };
 }
 
 let state = loadState();
+
+/* 投資類分類（統計時可排除） */
+const INVEST_NAMES = ['股票', '股息', '投資'];
 
 let save = function save() {
   try {
@@ -230,7 +236,15 @@ const stats = {
   from: ymd(new Date(now.getFullYear(), now.getMonth(), 1)),
   to: today(),
   catType: 'expense',
+  excludeInvest: (() => { try { return localStorage.getItem('le.excludeInvest') !== '0'; } catch (e) { return true; } })(),
 };
+const isInvest = t => INVEST_NAMES.includes(catById(t.categoryId).name);
+$('#excludeInvest').checked = stats.excludeInvest;
+$('#excludeInvest').addEventListener('change', e => {
+  stats.excludeInvest = e.target.checked;
+  try { localStorage.setItem('le.excludeInvest', stats.excludeInvest ? '1' : '0'); } catch (err) { /* 忽略 */ }
+  renderStats();
+});
 
 $$('[data-nav]').forEach(b => b.addEventListener('click', () => {
   const step = +b.dataset.step;
@@ -295,8 +309,11 @@ function renderStats() {
   $('#rangeFrom').value = stats.from;
   $('#rangeTo').value = stats.to;
 
-  const list = state.transactions.filter(t => t.date >= from && t.date <= to);
+  const all = state.transactions.filter(t => t.date >= from && t.date <= to);
+  const inv = all.filter(isInvest);
+  const list = stats.excludeInvest ? all.filter(t => !isInvest(t)) : all;
   const s = sumBy(list);
+  renderInvest(inv);
   // 日平均：期間若包含未來日期，只算到今天
   const effTo = to > today() && from <= today() ? today() : to;
   const days = Math.max(1, daysBetween(from, effTo));
@@ -309,6 +326,26 @@ function renderStats() {
 
   renderTrend(list, from, to);
   renderCategoryStats(list);
+}
+
+function renderInvest(inv) {
+  $('#investBox').classList.toggle('hidden', !inv.length);
+  if (!inv.length) return;
+  let buy = 0, sell = 0, div = 0, nb = 0, ns = 0, nd = 0;
+  for (const t of inv) {
+    const n = catById(t.categoryId).name;
+    if (t.type === 'expense') { buy += t.amount; nb++; }
+    else if (n === '股息') { div += t.amount; nd++; }
+    else { sell += t.amount; ns++; }
+  }
+  const net = sell + div - buy;
+  const item = (label, value, cls, sub) =>
+    `<div class="item"><div class="label">${label}</div><div class="value ${cls}">${value}</div><div class="sub">${sub}</div></div>`;
+  $('#investSummary').innerHTML =
+    item('買進', money(buy), 'expense-c', `${nb} 筆`) +
+    item('賣出', money(sell), 'income-c', `${ns} 筆`) +
+    item('股息', money(div), 'income-c', `${nd} 筆`) +
+    item('淨額（賣出＋股息－買進）', (net < 0 ? '-' : '+') + money(Math.abs(net)), net < 0 ? 'expense-c' : 'income-c', stats.excludeInvest ? '未計入上方收支' : '已計入上方收支');
 }
 
 function renderTrend(list, from, to) {
@@ -458,7 +495,42 @@ function setTxType(type) {
   txType = type;
   $$('#txType button').forEach(b => b.classList.toggle('on', b.dataset.type === type));
   renderTxCats();
+  renderQuick();
 }
+
+/** 常用項目：近 120 天同分類＋金額＋備註出現次數，越近期權重越高 */
+let quickItems = [];
+function renderQuick() {
+  const box = $('#txQuick');
+  if (editing) { box.innerHTML = ''; return; }
+  const since = ymd(new Date(Date.now() - 120 * 864e5));
+  const map = new Map();
+  for (const t of state.transactions) {
+    if (t.type !== txType || t.date < since || t.date > today() || !state.categories.some(c => c.id === t.categoryId)) continue;
+    const k = t.categoryId + '|' + t.amount + '|' + (t.note || '');
+    const e = map.get(k) || { categoryId: t.categoryId, amount: t.amount, note: t.note || '', score: 0, last: '' };
+    const age = (Date.now() - new Date(t.date + 'T00:00:00')) / 864e5;
+    e.score += 1 + Math.max(0, 1 - age / 30); // 最近 30 天加分
+    if (t.date > e.last) e.last = t.date;
+    map.set(k, e);
+  }
+  quickItems = [...map.values()].filter(e => e.score >= 1.5).sort((a, b) => b.score - a.score || b.last.localeCompare(a.last)).slice(0, 10);
+  box.innerHTML = quickItems.map((q, i) => {
+    const c = catById(q.categoryId);
+    const label = q.note && q.note.length <= 12 ? `${c.name}・${q.note}` : c.name;
+    return `<button type="button" class="chip" data-i="${i}" title="${esc(c.name)} ${esc(q.note)}"><span>${esc(c.icon)}</span><span class="n">${esc(label)}</span><b>${money(q.amount)}</b></button>`;
+  }).join('');
+}
+$('#txQuick').addEventListener('click', e => {
+  const b = e.target.closest('.chip');
+  if (!b) return;
+  const q = quickItems[+b.dataset.i];
+  txCat = q.categoryId;
+  $('#txAmount').value = q.amount;
+  $('#txNote').value = q.note;
+  renderTxCats();
+  $$('#txQuick .chip').forEach(x => x.classList.toggle('on', x === b));
+});
 
 function openTx(tx) {
   editing = tx ? tx.id : null;
@@ -475,6 +547,8 @@ function openTx(tx) {
   $('#txDate').value = tx ? tx.date : defDate;
   $('#txNote').value = tx ? tx.note || '' : '';
   $('#txDelete').classList.toggle('hidden', !tx);
+  $('#txMore').classList.toggle('hidden', !tx);
+  renderQuick();
   dlg.showModal();
   if (!tx) setTimeout(() => $('#txAmount').focus(), 50);
 }
@@ -496,6 +570,23 @@ $('#txCats').addEventListener('click', e => {
   $$('#txCats .cat-pick').forEach(x => x.classList.toggle('on', x === b));
 });
 $('#txCancel').addEventListener('click', () => dlg.close());
+// 複製這筆：保留內容，日期改今天，變成新增
+$('#txCopy').addEventListener('click', () => {
+  editing = null;
+  $('#txDate').value = today();
+  $('#txDelete').classList.add('hidden');
+  $('#txMore').classList.add('hidden');
+  toast('已複製，確認日期與金額後按「儲存」');
+  $('#txAmount').focus();
+});
+$('#txRecur').addEventListener('click', () => {
+  const t = state.transactions.find(x => x.id === editing);
+  if (!t) return;
+  const r = addRecurring(t);
+  if (!r) return;
+  dlg.close();
+  toast(`已設為每月 ${r.day} 日固定${r.type === 'income' ? '收入' : '支出'}`);
+});
 dlg.addEventListener('close', render);
 dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
 
@@ -541,6 +632,7 @@ $('#manageType').addEventListener('click', e => {
 });
 
 function renderSettings() {
+  renderRecurring();
   const cats = state.categories.filter(c => c.type === manageType);
   const counts = {};
   for (const t of state.transactions) counts[t.categoryId] = (counts[t.categoryId] || 0) + 1;
@@ -581,6 +673,156 @@ $('#addCatForm').addEventListener('submit', e => {
   e.preventDefault();
   if (!addCategory(manageType, $('#newCatName').value, $('#newCatIcon').value, $('#newCatColor').value)) return;
   e.target.reset();
+  renderSettings();
+});
+
+/* ========== 每月固定收支 ========== */
+const nextMonth = m => { const [y, mo] = m.split('-').map(Number); return monthKey(mo === 12 ? y + 1 : y, mo % 12); };
+const monthDiff = (a, b) => { const [ya, ma] = a.split('-').map(Number); const [yb, mb] = b.split('-').map(Number); return (yb - ya) * 12 + (mb - ma); };
+const lastDay = m => { const [y, mo] = m.split('-').map(Number); return new Date(y, mo, 0).getDate(); };
+const curMonth = () => today().slice(0, 7);
+
+/** 從一筆紀錄建立固定項目；備註含「第N期」會自動遞增 */
+function addRecurring(t) {
+  const dup = state.recurring.find(r => r.type === t.type && r.categoryId === t.categoryId && r.amount === t.amount);
+  if (dup) { toast('已經有相同的固定項目了'); return null; }
+  // 已記到哪個月：同分類＋同金額最近的一筆
+  const lastMonth = state.transactions
+    .filter(x => x.type === t.type && x.categoryId === t.categoryId && x.amount === t.amount)
+    .reduce((m, x) => (x.date.slice(0, 7) > m ? x.date.slice(0, 7) : m), t.date.slice(0, 7));
+  const m = /第(\d+)期/.exec(t.note || '');
+  const r = {
+    id: 'r' + uid(), on: true, type: t.type, categoryId: t.categoryId, amount: t.amount,
+    note: t.note || '', day: +t.date.slice(8, 10), lastMonth,
+    seq: m ? { n: +m[1], month: t.date.slice(0, 7) } : null,
+  };
+  state.recurring.push(r);
+  save();
+  generateRecurring();
+  return r;
+}
+
+function recurNote(r, month) {
+  return r.seq ? r.note.replace(/第\d+期/, `第${r.seq.n + monthDiff(r.seq.month, month)}期`) : r.note;
+}
+
+/** 補上到本月為止還沒產生的固定紀錄 */
+function generateRecurring() {
+  const cur = curMonth();
+  let added = 0;
+  const ids = new Set(state.transactions.map(t => t.id));
+  for (const r of state.recurring) {
+    if (!r.on || !state.categories.some(c => c.id === r.categoryId)) continue;
+    let m = nextMonth(r.lastMonth);
+    let guard = 0;
+    while (m <= cur && guard++ < 36) {
+      const id = `rec-${r.id}-${m}`;
+      if (!ids.has(id)) {
+        state.transactions.push({
+          id, type: r.type, amount: r.amount, categoryId: r.categoryId,
+          date: `${m}-${pad(Math.min(r.day, lastDay(m)))}`, note: recurNote(r, m), createdAt: Date.now(),
+        });
+        ids.add(id);
+        added++;
+      }
+      r.lastMonth = m;
+      m = nextMonth(m);
+    }
+  }
+  if (added) { save(); toast(`已自動加入 ${added} 筆每月固定收支`); }
+  return added;
+}
+
+function renderRecurring() {
+  const box = $('#recurList');
+  if (!state.recurring.length) {
+    box.innerHTML = '<div class="hint">還沒有固定項目</div>';
+    return;
+  }
+  box.innerHTML = state.recurring.map(r => {
+    const c = catById(r.categoryId);
+    const note = recurNote(r, nextMonth(r.lastMonth));
+    return `<div class="rec-row ${r.on ? '' : 'off'}" data-id="${r.id}">
+      <span class="tx-icon" style="background:${c.color}22">${esc(c.icon)}</span>
+      <div class="rec-main"><div class="rec-name">${esc(c.name)}</div>
+        <div class="rec-sub">每月 ${r.day} 日${note ? '・' + esc(note) : ''}${r.on ? '' : '（已暫停）'}</div></div>
+      <span class="rec-amt ${r.type === 'income' ? 'income-c' : 'expense-c'}">${r.type === 'income' ? '+' : '-'}${money(r.amount)}</span>
+      <button data-act="edit" aria-label="修改">✏️</button>
+      <button data-act="toggle" aria-label="${r.on ? '暫停' : '恢復'}">${r.on ? '⏸️' : '▶️'}</button>
+      <button data-act="del" aria-label="刪除">🗑️</button>
+    </div>`;
+  }).join('');
+}
+
+$('#recurList').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const r = state.recurring.find(x => x.id === b.closest('.rec-row').dataset.id);
+  const c = catById(r.categoryId);
+  if (b.dataset.act === 'del') {
+    if (!confirm(`刪除固定項目「${c.name}」？（已產生的紀錄會保留）`)) return;
+    state.recurring = state.recurring.filter(x => x !== r);
+  } else if (b.dataset.act === 'toggle') {
+    r.on = !r.on;
+    // 恢復時從本月之後開始，不補暫停期間
+    if (r.on && r.lastMonth < curMonth()) r.lastMonth = curMonth();
+  } else {
+    const amt = prompt(`「${c.name}」每月金額`, r.amount);
+    if (amt === null) return;
+    const a = Math.round(parseFloat(amt) * 100) / 100;
+    if (!(a > 0)) { toast('金額不正確'); return; }
+    const day = prompt('每月幾號？（1～31）', r.day);
+    if (day === null) return;
+    const d = parseInt(day, 10);
+    if (!(d >= 1 && d <= 31)) { toast('日期不正確'); return; }
+    const note = prompt('備註（含「第N期」會自動遞增）', recurNote(r, nextMonth(r.lastMonth)));
+    if (note === null) return;
+    r.amount = a; r.day = d; r.note = note.trim();
+    const m = /第(\d+)期/.exec(r.note);
+    r.seq = m ? { n: +m[1], month: nextMonth(r.lastMonth) } : null;
+  }
+  save();
+  renderRecurring();
+});
+
+/** 從紀錄找出固定項目：近 6 個月中，同分類＋同金額、每月最多一次、至少出現 3 個月 */
+let recurCands = [];
+$('#recurDetect').addEventListener('click', () => {
+  const cur = curMonth();
+  let start = cur;
+  for (let i = 0; i < 5; i++) { const [y, m] = start.split('-').map(Number); start = monthKey(m === 1 ? y - 1 : y, (m + 10) % 12); }
+  const map = new Map();
+  for (const t of state.transactions) {
+    const m = t.date.slice(0, 7);
+    if (m < start || m > cur) continue;
+    const k = t.type + '|' + t.categoryId + '|' + t.amount;
+    const e = map.get(k) || { months: {}, latest: t };
+    e.months[m] = (e.months[m] || 0) + 1;
+    if (t.date >= e.latest.date) e.latest = t;
+    map.set(k, e);
+  }
+  recurCands = [...map.values()]
+    .filter(e => Object.keys(e.months).length >= 3 && Object.values(e.months).every(n => n === 1))
+    .map(e => e.latest)
+    .filter(t => !state.recurring.some(r => r.type === t.type && r.categoryId === t.categoryId && r.amount === t.amount))
+    .sort((a, b) => b.amount - a.amount);
+  if (!recurCands.length) { toast('沒有找到新的固定項目（需近 6 個月中至少 3 個月、同金額）'); return; }
+  $('#recurCands').innerHTML = recurCands.map((t, i) => {
+    const c = catById(t.categoryId);
+    return `<label class="cand"><input type="checkbox" data-i="${i}" checked>
+      <span class="tx-icon" style="background:${c.color}22">${esc(c.icon)}</span>
+      <div class="rec-main"><div class="rec-name">${esc(c.name)}</div><div class="rec-sub">每月 ${+t.date.slice(8, 10)} 日${t.note ? '・' + esc(t.note) : ''}</div></div>
+      <span class="rec-amt ${t.type === 'income' ? 'income-c' : 'expense-c'}">${t.type === 'income' ? '+' : '-'}${money(t.amount)}</span></label>`;
+  }).join('');
+  $('#recurDialog').showModal();
+});
+$('#recurCancel').addEventListener('click', () => $('#recurDialog').close());
+$('#recurAdd').addEventListener('click', () => {
+  const picks = $$('#recurCands input:checked').map(i => recurCands[+i.dataset.i]);
+  $('#recurDialog').close();
+  let n = 0;
+  for (const t of picks) if (addRecurring(t)) n++;
+  if (n) toast(`已加入 ${n} 個固定項目`);
   renderSettings();
 });
 
@@ -674,7 +916,7 @@ $('#importJson').addEventListener('change', async e => {
     const data = JSON.parse(await file.text());
     if (!Array.isArray(data.transactions) || !Array.isArray(data.categories)) throw new Error('格式不符');
     if (!confirm(`備份含 ${data.transactions.length} 筆紀錄，還原會覆蓋目前資料，確定？`)) return;
-    state = { transactions: data.transactions, categories: data.categories };
+    state = { transactions: data.transactions, categories: data.categories, recurring: Array.isArray(data.recurring) ? data.recurring : [] };
     save();
     toast('還原完成');
     render();
@@ -685,7 +927,7 @@ $('#importJson').addEventListener('change', async e => {
 
 $('#clearAll').addEventListener('click', () => {
   if (!confirm('確定清除所有紀錄與自訂分類？此動作無法復原。')) return;
-  state = { transactions: [], categories: DEFAULT_CATEGORIES.map(c => ({ ...c })) };
+  state = { transactions: [], categories: DEFAULT_CATEGORIES.map(c => ({ ...c })), recurring: [] };
   save();
   toast('已清除');
   render();
@@ -715,6 +957,7 @@ const _save = save;
 save = function () { _save(); checkPersist(true); };
 
 /* ========== 啟動 ========== */
+generateRecurring();
 render();
 checkPersist(true);
 
